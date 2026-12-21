@@ -1,0 +1,4 @@
+# Registers the plugin row. Runtime behavior lives in lib/index.js.
+- insert:
+    - id: dsh-go-plugin-xhx2api
+      name: dsh-go-plugin-xhx2api
