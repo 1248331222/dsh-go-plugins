@@ -1,0 +1,450 @@
+/**
+ * dsh-go native front-end for dsh-raccoon-connect.
+ *
+ * Reuses the host-half objects (client / store / catalog) built in index.js so
+ * QR login, account status and model state all work from the native capsule
+ * and panel — no web settings card required.
+ *
+ * @module dsh-raccoon-connect/native
+ */
+import { createRequire } from 'node:module'
+import { deflateSync } from 'node:zlib'
+
+const require = createRequire(import.meta.url)
+const qrcode = require('./vendor/qrcode.cjs')
+
+const CHUNK_MS = 1000
+
+function zhOf(v) {
+  const locale = typeof v === 'string' ? v : (v && v.locale)
+  return !locale || /^zh/i.test(locale)
+}
+
+function clip(s, n = 40) {
+  const t = String(s ?? '')
+  return t.length <= n ? t : t.slice(0, n - 1) + '…'
+}
+
+function safeMessage(error) {
+  return clip((error instanceof Error ? error.message : String(error))
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/gu, '[token]')
+    .replace(/Bearer\s+[^\s,]+/giu, 'Bearer [redacted]'), 120)
+}
+
+/** Build a PNG data URL for `text` without any image dependency. */
+function qrPng(text) {
+  const qr = qrcode(0, 'M')
+  qr.addData(text)
+  qr.make()
+  const n = qr.getModuleCount()
+  const scale = 6
+  const quiet = 4
+  const w = (n + quiet * 2) * scale
+  const stride = w + 1
+  const raw = Buffer.alloc(stride * w, 255)
+  for (let y = 0; y < w; y += 1) {
+    raw[y * stride] = 0
+    for (let x = 0; x < w; x += 1) {
+      const mx = Math.floor(x / scale) - quiet
+      const my = Math.floor(y / scale) - quiet
+      const dark = mx >= 0 && my >= 0 && mx < n && my < n && qr.isDark(my, mx)
+      raw[y * stride + 1 + x] = dark ? 0 : 255
+    }
+  }
+  const chunk = (type, body) => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(body.length)
+    const t = Buffer.from(type)
+    let crc = 0xffffffff
+    for (const b of Buffer.concat([t, body])) {
+      crc ^= b
+      for (let k = 0; k < 8; k += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1))
+    }
+    const c = Buffer.alloc(4)
+    c.writeUInt32BE((crc ^ 0xffffffff) >>> 0)
+    return Buffer.concat([len, t, body, c])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0)
+  ihdr.writeUInt32BE(w, 4)
+  ihdr[8] = 8
+  const png = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw, { level: 9 })),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+  const b64 = png.toString('base64')
+  return b64.length <= 65536 ? `data:image/png;base64,${b64}` : ''
+}
+
+/** Every patch carries a valid tone so the view never renders an em dash as tone. */
+function withTone(patch) {
+  return {
+    ...patch,
+    tone: patch.state === 'signed-in' ? 'good' : patch.state === 'expired' ? 'bad' : 'info',
+  }
+}
+
+function blank(state = 'loading') {
+  return {
+    state,
+    headline: '',
+    hint: '',
+    qr: '',
+    qrCaption: '',
+    credits: '—',
+    creditDetail: '—',
+    daily: '—',
+    rewardState: 'unknown',
+    models: 0,
+    modelRows: [],
+    billTitle: '',
+    billRows: [],
+    actions: [],
+  }
+}
+
+/** Points pools, in the order the site shows them. */
+const POOL_KEYS = ['reward_points', 'daily_points', 'monthly_points', 'topup_points']
+
+function poolSummary(balance, zh) {
+  const parts = []
+  const labels = zh
+    ? { reward_points: '奖励', daily_points: '每日', monthly_points: '会员', topup_points: '充值' }
+    : { reward_points: 'reward', daily_points: 'daily', monthly_points: 'member', topup_points: 'topup' }
+  for (const key of POOL_KEYS) {
+    const value = balance?.[key]
+    if (typeof value === 'number' && value > 0) parts.push(`${labels[key]} ${value}`)
+  }
+  return parts.length ? parts.join(' · ') : '—'
+}
+
+/** Owns all native state; one instance per host. */
+export function createNative({ ctx, client, store, catalog, credentialFromTokens, qrLoginUrl }) {
+  let api
+  let panelEmit
+  let pending
+  let pollTimer
+  let locale = 'zh'
+
+  const zh = () => zhOf(locale)
+  const push = (patch) => { try { panelEmit?.(patch) } catch { /* feed closed */ } }
+
+  async function readSession() {
+    try {
+      const credential = await store.fresh()
+      return credential === undefined ? { state: 'signed-out' } : { state: 'signed-in', credential }
+    } catch (error) {
+      return { state: 'expired', error: safeMessage(error) }
+    }
+  }
+
+  function syncVisibility(session) {
+    const visible = session.state === 'signed-in'
+    if (catalog.isVisible() !== visible) catalog.setVisible(visible)
+  }
+
+  async function accountPatch() {
+    const session = await readSession()
+    syncVisibility(session)
+    const next = blank(session.state)
+    if (session.state === 'signed-in') {
+      next.headline = zh() ? '已登录小浣熊' : 'Signed in'
+
+      try {
+        const balance = await client.balance(session.credential)
+        const available = balance?.available ?? balance?.credits ?? balance?.balance
+        next.credits = available === undefined ? '—' : String(available)
+        next.creditDetail = poolSummary(balance, zh())
+        const daily = balance?.daily_points
+        next.daily = typeof daily === 'number' ? String(daily) : '—'
+      } catch { /* keep '—' */ }
+
+      // The one-time desktop login reward. `desktop_login` is the task the site
+      // marks once it has been granted, so its state tells us whether the
+      // button is worth showing; a failed lookup just leaves it unknown.
+      try {
+        const tasks = await client.biz('GET', '/api/web/points/v1/tasks', { credential: session.credential })
+        const states = Array.isArray(tasks?.new_user_task_states) ? tasks.new_user_task_states : []
+        const desktop = states.find(task => task?.key === 'desktop_login')
+        next.rewardState = desktop === undefined
+          ? 'unknown'
+          : desktop.status === 'completed' ? 'claimed' : 'available'
+      } catch {
+        next.rewardState = 'unknown'
+      }
+
+      const models = catalog.current()
+      next.models = models.length
+      next.modelRows = models.slice(0, 20).map(m => ({ title: m.name, subtitle: m.id, icon: 'model' }))
+
+      const actions = [
+        { label: zh() ? '刷新状态' : 'Refresh', action: 'refresh', icon: 'refresh', style: 'primary' },
+      ]
+      if (next.rewardState === 'available') {
+        actions.push({ label: zh() ? '领登录奖励' : 'Claim reward', action: 'reward', icon: 'coin' })
+      }
+      actions.push({ label: zh() ? '积分明细' : 'Point history', action: 'bills', icon: 'history' })
+      actions.push({ label: zh() ? '退出登录' : 'Sign out', action: 'logout', icon: 'account' })
+      next.actions = actions
+
+      next.hint = next.rewardState === 'available'
+        ? (zh() ? '有一笔登录奖励还没领，点「领登录奖励」。' : 'A one-time login reward is still unclaimed.')
+        : (zh() ? '在模型选择器里选「小浣熊」下的模型即可开始对话。' : 'Pick a 小浣熊 model in the picker.')
+    } else if (session.state === 'expired') {
+      next.headline = zh() ? '登录已过期' : 'Session expired'
+      next.hint = session.error
+      next.actions = [{ label: zh() ? '重新扫码登录' : 'Sign in again', action: 'begin', icon: 'account', style: 'primary' }]
+    } else {
+      next.headline = zh() ? '未登录小浣熊' : 'Not signed in'
+      next.hint = zh() ? '点「扫码登录」，用微信扫描二维码并在手机上确认。' : 'Tap “Sign in by QR”, scan with WeChat and confirm.'
+      next.actions = [{ label: zh() ? '扫码登录' : 'Sign in by QR', action: 'begin', icon: 'account', style: 'primary' }]
+    }
+    return withTone(next)
+  }
+
+  function pendingPatch() {
+    const p = pending
+    if (!p) return withTone(blank())
+    const next = blank('pending')
+    next.headline = p.stage === 'confirm'
+      ? (zh() ? '已扫码，请在手机上确认' : 'Scanned — confirm on your phone')
+      : (zh() ? '等待扫码…' : 'Waiting for scan…')
+    next.hint = zh() ? '用微信扫描下面的二维码，并在手机上确认登录。' : 'Scan the QR code with WeChat and confirm.'
+    next.qr = p.qr
+    next.qrCaption = p.stage === 'confirm' ? (zh() ? '已扫码' : 'scanned') : (zh() ? '有效期 5 分钟' : 'valid 5 min')
+    next.actions = [{ label: zh() ? '取消登录' : 'Cancel', action: 'cancel', icon: 'close' }]
+    return withTone(next)
+  }
+
+  function stopPoll() {
+    if (pollTimer !== undefined) clearInterval(pollTimer)
+    pollTimer = undefined
+    if (pending) {
+      pending.cancelled = true
+      void client.cancelQr(pending.code).catch(() => {})
+      pending = undefined
+    }
+  }
+
+  async function beginLogin() {
+    stopPoll()
+    try {
+      const qr = await client.createQr()
+      pending = {
+        code: qr.qrcodeCode,
+        stage: 'waiting',
+        qr: qrPng(qrLoginUrl(qr.scanPath, qr.qrcodeCode)),
+        expiresAt: Date.now() + qr.expiresIn * 1000,
+        busy: false,
+        cancelled: false,
+      }
+      const patch = pendingPatch()
+      push(patch)
+      const interval = Math.max(1, qr.pollInterval || 2) * 1000
+      pollTimer = setInterval(() => void pollOnce(), interval)
+      return { patch, toast: zh() ? '二维码已生成，请用微信扫码' : 'QR ready — scan with WeChat' }
+    } catch (error) {
+      return { toast: clip(zh() ? `登录没起来：${safeMessage(error)}` : `Sign-in failed: ${safeMessage(error)}`) }
+    }
+  }
+
+  async function pollOnce() {
+    const p = pending
+    if (!p || p.busy || p.cancelled) return
+    p.busy = true
+    try {
+      const result = await client.pollQr(p.code)
+      if (p.cancelled || pending !== p) return
+      if (result.status === 'success') {
+        stopPoll()
+        if (result.accessToken === '') {
+          push(await accountPatch())
+          return
+        }
+        try {
+          await client.confirmSession(result.accessToken)
+          const credential = credentialFromTokens(result.accessToken, result.refreshToken)
+          await store.save(credential)
+          catalog.setVisible(true)
+          await catalog.refresh(client, credential)
+          const done = withTone({ ...await accountPatch(), hint: zh() ? '登录成功' : 'Signed in' })
+          push(done)
+        } catch (error) {
+          push(withTone({
+            ...blank('expired'),
+            headline: zh() ? '登录确认失败' : 'Sign-in failed',
+            hint: safeMessage(error),
+            actions: [{ label: zh() ? '重试扫码' : 'Retry', action: 'begin', icon: 'refresh', style: 'primary' }],
+          }))
+        }
+        return
+      }
+      if (result.status === 'canceled' || Date.now() >= p.expiresAt) {
+        void beginLogin()
+        return
+      }
+      p.stage = result.status === 'logging' ? 'confirm' : 'waiting'
+      if (result.pollInterval !== undefined) {
+        if (pollTimer !== undefined) clearInterval(pollTimer)
+        pollTimer = setInterval(() => void pollOnce(), Math.max(1, result.pollInterval) * 1000)
+      }
+      push(pendingPatch())
+    } catch (error) {
+      if (!p.cancelled && pending === p) push({ ...pendingPatch(), hint: safeMessage(error) })
+    } finally {
+      p.busy = false
+    }
+  }
+
+  function view(scope, caps) {
+    const isZh = zhOf(caps?.locale)
+    return {
+      v: 2,
+      type: 'stack',
+      title: isZh ? '小浣熊' : 'Raccoon',
+      children: [
+        { type: 'callout', text: { $: 'data.headline' }, tone: { $: 'data.tone' } },
+        { type: 'image', src: { $: 'data.qr' }, alt: isZh ? '小浣熊登录二维码' : 'Raccoon login QR code', aspect: 1, caption: { $: 'data.qrCaption' } },
+        { type: 'text', text: { $: 'data.hint' }, tone: 'muted' },
+        { type: 'metric', label: isZh ? '可用积分' : 'Credits', value: { $: 'data.credits' }, caption: { $: 'data.creditDetail' } },
+        { type: 'keyValue', items: [
+          [isZh ? '今日赠送' : 'Daily grant', { $: 'data.daily' }],
+          [isZh ? '已启用模型' : 'Models', { $: 'data.models' }],
+        ] },
+        { type: 'list', items: { $: 'data.modelRows' } },
+        { type: 'text', text: { $: 'data.billTitle' }, tone: 'muted' },
+        { type: 'table', columns: [{ label: isZh ? '时间' : 'Time' }, { label: isZh ? '说明' : 'Detail' }, { label: isZh ? '积分' : 'Pts', align: 'right' }], rows: { $: 'data.billRows' } },
+        { type: 'actions', items: { $: 'data.actions' } },
+      ],
+    }
+  }
+
+  function attach(dshGo) {
+    api = dshGo
+
+    dshGo.panel('raccoon-login', {
+      view,
+      data: (scope, emit, caps) => {
+        locale = String(caps?.locale ?? 'zh')
+        panelEmit = emit
+        const tick = () => {
+          void (pending ? Promise.resolve(pendingPatch()) : accountPatch()).then((patch) => {
+            try { emit(patch) } catch { /* feed closed */ }
+          })
+        }
+        tick()
+        const timer = setInterval(tick, 30_000)
+        return () => { if (panelEmit === emit) panelEmit = undefined; clearInterval(timer) }
+      },
+      actions: {
+        begin: () => beginLogin(),
+        cancel: () => {
+          stopPoll()
+          return { patch: withTone(blank()), toast: zh() ? '已取消登录' : 'Cancelled' }
+        },
+        refresh: async () => {
+          try {
+            const session = await readSession()
+            if (session.state === 'signed-in') await catalog.refresh(client, session.credential)
+          } catch { /* keep cached catalog */ }
+          return { patch: await accountPatch(), toast: zh() ? '已刷新' : 'Refreshed' }
+        },
+        reward: async () => {
+          const session = await readSession()
+          if (session.state !== 'signed-in') {
+            return { toast: zh() ? '请先登录' : 'Sign in first' }
+          }
+          try {
+            const result = await client.grantLoginReward(session.credential)
+            const patch = await accountPatch()
+            return {
+              patch,
+              toast: result.granted
+                ? clip(zh() ? `已领取 ${result.points} 积分` : `Claimed ${result.points}`)
+                : clip(zh() ? '没有可领取的奖励（可能已领过）' : 'Nothing to claim'),
+            }
+          } catch (error) {
+            return { toast: clip(zh() ? `领取失败：${safeMessage(error)}` : 'Claim failed') }
+          }
+        },
+        bills: async () => {
+          const session = await readSession()
+          if (session.state !== 'signed-in') {
+            return { toast: zh() ? '请先登录' : 'Sign in first' }
+          }
+          try {
+            const data = await client.biz('GET', '/api/web/points/v1/bills', { credential: session.credential })
+            const items = Array.isArray(data?.items) ? data.items.slice(0, 8) : []
+            const rows = items.map(item => [
+              String(item?.created_at ?? '').slice(5, 16).replace('T', ' '),
+              clip(item?.event_name ?? item?.subtitle ?? item?.biz_type ?? '—', 30),
+              item?.points === undefined ? '—' : String(item.points),
+            ])
+            return {
+              patch: {
+                billTitle: zh() ? '最近积分明细' : 'Recent point history',
+                billRows: rows,
+              },
+              toast: rows.length ? undefined : (zh() ? '暂无积分明细' : 'No history yet'),
+            }
+          } catch (error) {
+            return { toast: clip(zh() ? `读取明细失败：${safeMessage(error)}` : 'History unavailable') }
+          }
+        },
+        logout: async () => {
+          stopPoll()
+          await store.clear()
+          catalog.setVisible(false)
+          return { patch: await accountPatch(), toast: zh() ? '已退出登录' : 'Signed out' }
+        },
+      },
+    })
+
+    dshGo.on('raccoon-open', (scope, event) => {
+      locale = String(event?.locale ?? 'zh')
+      return { open: 'panel:raccoon-login' }
+    })
+
+    dshGo.strip('raccoon-state', (scope, emit, caps) => {
+      locale = String(caps?.locale ?? 'zh')
+      let stopped = false
+      let credits = ''
+      const tick = async () => {
+        if (stopped) return
+        try {
+          const session = await readSession()
+          if (session.state === 'signed-in') {
+            try {
+              const balance = await client.balance(session.credential)
+              const available = balance?.available ?? balance?.credits ?? balance?.balance
+              if (typeof available === 'number') credits = String(available)
+            } catch { /* keep the last known number */ }
+            const text = credits
+              ? (zh() ? `小浣熊 ${credits} 分` : `Raccoon ${credits} pts`)
+              : (zh() ? '小浣熊 · 已登录' : 'Raccoon · signed in')
+            emit({ text: clip(text, 24), icon: 'coin', tone: 'good' })
+            return
+          }
+          credits = ''
+          const text = session.state === 'expired'
+            ? (zh() ? '小浣熊 · 登录过期' : 'Raccoon · expired')
+            : (zh() ? '小浣熊 · 未登录' : 'Raccoon · sign in')
+          emit({
+            text: clip(text, 24),
+            icon: 'account',
+            tone: session.state === 'expired' ? 'warn' : 'info',
+          })
+        } catch { /* keep last value */ }
+      }
+      void tick()
+      // Balance changes slowly; a minute between probes is enough and keeps the
+      // strip quiet. The session check piggybacks on the same tick.
+      const timer = setInterval(() => void tick(), 60_000)
+      return () => { stopped = true; clearInterval(timer) }
+    })
+  }
+
+  return { attach }
+}

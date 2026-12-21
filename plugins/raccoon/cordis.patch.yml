@@ -1,0 +1,4 @@
+# Registers the provider row. Runtime behavior lives in lib/index.js.
+- insert:
+    - id: llm-raccoon
+      name: dsh-go-plugin-raccoon
