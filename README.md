@@ -8,9 +8,17 @@
 | --- | --- | --- |
 | [小浣熊](plugins/raccoon) | 0.1.0 | 扫码登录商汤小浣熊，看积分、领奖励、用它的模型 |
 
-## 安装
+## 一行命令安装
 
-### 方式一：本地文件导入（手机 App 推荐）
+```sh
+dsh plugin --profile web add https://github.com/1248331222/dsh-go-plugins/releases/download/v0.1.0/dsh-go-plugin-raccoon-0.1.0.tgz
+```
+
+`dsh plugin add` 直接接受 Release 的 tgz URL，无需先下载、无需 `/tmp` 中转。安装后重启引擎（`设置 › 本机引擎`）。
+
+## 安装（其他方式）
+
+### 手机 App 本地导入
 
 下载安装包：[**dsh-go-plugin-raccoon-0.1.0.tgz**](https://github.com/1248331222/dsh-go-plugins/releases/download/v0.1.0/dsh-go-plugin-raccoon-0.1.0.tgz)
 
@@ -21,7 +29,7 @@
 
 > 全部版本见 [Releases](https://github.com/1248331222/dsh-go-plugins/releases)。
 
-### 方式二：命令行
+### 命令行（克隆仓库）
 
 ```sh
 git clone https://github.com/1248331222/dsh-go-plugins.git
