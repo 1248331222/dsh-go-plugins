@@ -10,12 +10,23 @@
 
 ## 安装
 
+### 方式一：本地文件导入（手机 App 推荐）
+
+下载安装包：[**dsh-go-plugin-raccoon-0.1.0.tgz**](https://github.com/1248331222/dsh-go-plugins/releases/download/v0.1.0/dsh-go-plugin-raccoon-0.1.0.tgz)
+
+1. 先卸载已装的同名插件（`设置 › 插件 › 已安装`）
+2. `设置 › 插件 › 已安装` → 顶部「**从本地导入**」→ 选刚下载的 `.tgz`
+3. 核对包名与来源后安装
+4. 重启引擎（`设置 › 本机引擎`）
+
+> 全部版本见 [Releases](https://github.com/1248331222/dsh-go-plugins/releases)。
+
+### 方式二：命令行
+
 ```sh
 git clone https://github.com/1248331222/dsh-go-plugins.git
 dsh plugin --profile web add "link:$PWD/dsh-go-plugins/plugins/raccoon"
 ```
-
-也可以在 dsh-go 里用「设置 › 插件 › 添加插件」，填插件目录。
 
 ## 这是什么
 

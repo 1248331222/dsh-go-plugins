@@ -13,12 +13,21 @@
 
 要求 dsh-go 本机引擎（DSH `^0.3.0-rc.2` 且 `< 0.4.0`）。
 
+**下载安装包**：[dsh-go-plugin-raccoon-0.1.0.tgz](https://github.com/1248331222/dsh-go-plugins/releases/download/v0.1.0/dsh-go-plugin-raccoon-0.1.0.tgz)
+
+在手机上：
+
+1. 先卸载已装的同名插件（`设置 › 插件 › 已安装`）
+2. `设置 › 插件 › 已安装` → 顶部「**从本地导入**」→ 选下载好的 `.tgz`
+3. 核对包名与来源，点安装
+4. 重启引擎（`设置 › 本机引擎`）
+
+命令行安装：
+
 ```sh
 git clone https://github.com/1248331222/dsh-go-plugins.git
 dsh plugin --profile web add "link:$PWD/dsh-go-plugins/plugins/raccoon"
 ```
-
-也可以在 dsh-go 里用「设置 › 插件 › 添加插件」，填这个目录。
 
 装好后如果胶囊没出现，在 `设置 › 本机引擎` 重启一次引擎。
 
