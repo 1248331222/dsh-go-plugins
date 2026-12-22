@@ -78,11 +78,12 @@ function qrPng(text) {
   return b64.length <= 65536 ? `data:image/png;base64,${b64}` : ''
 }
 
-/** Every patch carries a valid tone so the view never renders an em dash as tone. */
+/** Every patch carries a valid tone so the view never renders an em dash as tone.
+ * A tone already set by the caller (e.g. the unclaimed-daily warning) wins. */
 function withTone(patch) {
   return {
     ...patch,
-    tone: patch.state === 'signed-in' ? 'good' : patch.state === 'expired' ? 'bad' : 'info',
+    tone: patch.tone ?? (patch.state === 'signed-in' ? 'good' : patch.state === 'expired' ? 'bad' : 'info'),
   }
 }
 
@@ -117,13 +118,6 @@ function poolSummary(balance, zh) {
   return parts.length ? parts.join(' · ') : (zh ? '暂无明细' : 'no breakdown')
 }
 
-/** Today's granted allowance from the normalized pools; 0 when absent. */
-function dailyAmount(balance) {
-  const pools = Array.isArray(balance?.pools) ? balance.pools : []
-  const daily = pools.find(pool => pool?.key === 'daily')
-  return typeof daily?.amount === 'number' ? daily.amount : 0
-}
-
 /** Owns all native state; one instance per host. */
 export function createNative({ ctx, client, store, catalog, credentialFromTokens, qrLoginUrl }) {
   let api
@@ -135,6 +129,11 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
   // (the view function cannot read data bindings, so it renders the table
   // conditionally from this state instead of showing an empty placeholder).
   let billState = { title: '', rows: [] }
+  // Today's daily-claim probe, cached per calendar day so the panel refresh
+  // does not hammer the prepare endpoint. `points: null` = probe failed.
+  let dailyProbe = { date: '', points: null }
+
+  const today = () => new Date().toISOString().slice(0, 10)
 
   const zh = () => zhOf(locale)
   const push = (patch) => { try { panelEmit?.(patch) } catch { /* feed closed */ } }
@@ -165,12 +164,24 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
         const available = balance?.available ?? balance?.credits ?? balance?.balance
         next.credits = available === undefined ? '—' : String(available)
         next.creditDetail = poolSummary(balance, zh())
-        next.daily = String(dailyAmount(balance))
       } catch { /* keep '—' */ }
 
-      // The one-time desktop login reward. `desktop_login` is the task the site
-      // marks once it has been granted, so its state tells us whether the
-      // button is worth showing; a failed lookup just leaves it unknown.
+      // Daily points must be claimed in the official app (the claim endpoint
+      // requires an Aliyun captcha this plugin cannot and should not solve).
+      // The prepare step is side-effect free and tells us how much is waiting.
+      if (dailyProbe.date !== today()) {
+        try {
+          const probe = await client.prepareDailyClaim(session.credential)
+          dailyProbe = { date: today(), points: probe.points ?? 0 }
+        } catch {
+          dailyProbe = { date: today(), points: null }
+        }
+      }
+      next.daily = dailyProbe.points === null ? '—' : String(dailyProbe.points)
+
+      // The one-time desktop login reward (`desktop/v1/login/points/grant`)
+      // needs no captcha, so the plugin can claim it in-panel. `desktop_login`
+      // task state tells whether anything is left to claim.
       try {
         const tasks = await client.biz('GET', '/api/web/points/v1/tasks', { credential: session.credential })
         const states = Array.isArray(tasks?.new_user_task_states) ? tasks.new_user_task_states : []
@@ -186,19 +197,31 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
       next.models = models.length
       next.modelRows = models.slice(0, 20).map(m => ({ title: m.name, subtitle: m.id, icon: 'model' }))
 
-      const actions = [
-        { label: zh() ? '刷新状态' : 'Refresh', action: 'refresh', icon: 'refresh', style: 'primary' },
-      ]
-      if (next.rewardState === 'available') {
-        actions.push({ label: zh() ? '领登录奖励' : 'Claim reward', action: 'reward', icon: 'coin' })
+      const unclaimed = typeof dailyProbe.points === 'number' && dailyProbe.points > 0
+      if (unclaimed) {
+        next.headline = zh() ? `今日有 ${dailyProbe.points} 积分未领取` : `${dailyProbe.points} pts unclaimed today`
+        next.tone = 'warn'
       }
-      actions.push({ label: zh() ? '积分明细' : 'Point history', action: 'bills', icon: 'history' })
-      actions.push({ label: zh() ? '退出登录' : 'Sign out', action: 'logout', icon: 'account' })
-      next.actions = actions
+      if (next.rewardState === 'available') {
+        next.headline = zh() ? `有 ${3000} 积分登录奖励待领取` : 'One-time login reward waiting'
+        next.tone = 'warn'
+      }
+
+      next.actions = [
+        { label: zh() ? '刷新状态' : 'Refresh', action: 'refresh', icon: 'refresh', style: 'primary' },
+        ...(next.rewardState === 'available'
+          ? [{ label: zh() ? '领登录奖励' : 'Claim reward', action: 'reward', icon: 'coin' }]
+          : []),
+        { label: zh() ? '去 App 领取' : 'Claim in app', action: 'open-app', icon: 'external' },
+        { label: zh() ? '积分明细' : 'Point history', action: 'bills', icon: 'history' },
+        { label: zh() ? '退出登录' : 'Sign out', action: 'logout', icon: 'account' },
+      ]
 
       next.hint = next.rewardState === 'available'
-        ? (zh() ? '有一笔登录奖励还没领，点「领登录奖励」。' : 'A one-time login reward is still unclaimed.')
-        : (zh() ? '在模型选择器里选「小浣熊」下的模型即可开始对话。' : 'Pick a 小浣熊 model in the picker.')
+        ? (zh() ? '点「领登录奖励」即可在面板内直接领取。' : 'Tap “Claim reward” to claim it right here.')
+        : unclaimed
+          ? (zh() ? '插件不支持每日积分领取，请在办公小浣熊 App 的积分页自行领取，领完回来点「刷新状态」。' : 'Claiming daily points is not supported here — use the official app, then tap Refresh.')
+          : (zh() ? '在模型选择器里选「小浣熊」下的模型即可开始对话。' : 'Pick a 小浣熊 model in the picker.')
     } else if (session.state === 'expired') {
       next.headline = zh() ? '登录已过期' : 'Session expired'
       next.hint = session.error
@@ -368,6 +391,9 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
             const session = await readSession()
             if (session.state === 'signed-in') await catalog.refresh(client, session.credential)
           } catch { /* keep cached catalog */ }
+          // Force a fresh daily-claim probe so a claim made in the official
+          // app is reflected immediately.
+          dailyProbe = { date: '', points: null }
           return { patch: await accountPatch(), toast: zh() ? '已刷新' : 'Refreshed' }
         },
         reward: async () => {
@@ -411,11 +437,16 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
             return { toast: clip(zh() ? `读取明细失败：${safeMessage(error)}` : 'History unavailable') }
           }
         },
+        'open-app': () => ({
+          link: 'https://xiaohuanxiong.com/work/home',
+          toast: zh() ? '请在浏览器登录后在积分页领取每日积分' : 'Sign in on the site, then claim in its points page',
+        }),
         logout: async () => {
           stopPoll()
           await store.clear()
           catalog.setVisible(false)
           billState = { title: '', rows: [] }
+          dailyProbe = { date: '', points: null }
           return { patch: await accountPatch(), toast: zh() ? '已退出登录' : 'Signed out' }
         },
       },

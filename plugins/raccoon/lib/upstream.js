@@ -794,6 +794,24 @@ export class RaccoonClient {
   }
 
   /**
+   * Ask for a daily-claim token. This is the site's own "准备领取" step: it is
+   * side-effect free (no credits move) and returns how many points are waiting
+   * for today. The actual claim requires an Aliyun captcha solved in a real
+   * browser session, so this plugin only REPORTS the amount and sends people
+   * to the official app to claim.
+   */
+  async prepareDailyClaim(credential) {
+    const data = await this.biz('POST', `${POINTS_PREFIX}/v2/daily-claim/prepare`, {
+      credential,
+      body: {},
+    })
+    return {
+      points: numOrUndefined(data.points),
+      businessDate: typeof data.business_date === 'string' ? data.business_date : undefined,
+    }
+  }
+
+  /**
    * Forward one OpenAI-compatible chat completion request.
    *
    * @returns {Promise<{ok: true, response: Response} | {ok: false, kind: string, status?: number, message: string}>}
