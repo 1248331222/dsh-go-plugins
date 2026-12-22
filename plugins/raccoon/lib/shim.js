@@ -57,6 +57,109 @@ function writeOpenAIError(res, status, kind, message) {
   writeJson(res, status, { error: { message, type: kind, code: kind } })
 }
 
+/**
+ * The daily-claim page. Runs the official Aliyun captcha SDK so a human can
+ * solve it here; on success it posts the resulting param back and the shim
+ * finishes the claim. `token` is a base64url string, safe to inline.
+ */
+function claimPageHtml(token) {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小浣熊 · 每日积分领取</title>
+<style>
+ body{margin:0;font:15px/1.6 -apple-system,"PingFang SC",sans-serif;background:#f4f5f8;color:#1b1e26;
+      display:flex;min-height:100vh;align-items:center;justify-content:center;padding:24px;box-sizing:border-box}
+ .card{background:#fff;border-radius:18px;padding:26px 22px;max-width:420px;width:100%;
+       box-shadow:0 8px 30px rgba(0,0,0,.07)}
+ h1{font-size:19px;margin:0 0 6px}
+ .sub{color:#7b8296;font-size:13px;margin-bottom:20px}
+ .big{font-size:34px;font-weight:700;margin:6px 0 2px}
+ .muted{color:#7b8296;font-size:13px}
+ button{width:100%;height:46px;border:0;border-radius:12px;background:#3d6fd6;color:#fff;
+        font-size:16px;font-weight:600;cursor:pointer;margin-top:18px}
+ button:disabled{opacity:.5;cursor:default}
+ .ok{color:#2f7d4f}.err{color:#c0392b}
+ #cap{margin-top:14px}
+ .foot{color:#9a9fa9;font-size:12px;margin-top:16px;line-height:1.5}
+</style></head>
+<body><div class="card">
+ <h1>每日积分领取</h1>
+ <div class="sub">完成下方安全验证即可领取今日积分</div>
+ <div class="big" id="pts">—</div>
+ <div class="muted" id="label">正在读取待领取额度…</div>
+ <div id="cap"></div>
+ <button id="btn" disabled>开始验证并领取</button>
+ <div class="foot" id="msg"></div>
+</div>
+<script src="https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"></script>
+<script>
+(function(){
+  var T = ${JSON.stringify(token)};
+  var claimToken = '', verified = false;
+  var $ = function(id){return document.getElementById(id)};
+  var say = function(text, ok){ var m=$('msg'); m.className = ok?'ok':'err'; m.textContent = text; };
+
+  function prepare(){
+    fetch('/claim/prepare?t='+encodeURIComponent(T), {method:'POST'})
+      .then(function(r){return r.json()})
+      .then(function(j){
+        if(!j.ok){ $('label').textContent='读取失败'; say(j.error||'读取失败'); return; }
+        claimToken = j.claimToken || '';
+        $('pts').textContent = (j.points||0) + ' 分';
+        $('label').textContent = j.points>0 ? '待领取' : '今天没有可领取的积分';
+        if(j.points>0 && claimToken){
+          $('btn').disabled = false;
+          initCaptcha();
+        } else if (j.points<=0) {
+          say('今日积分已领取或暂无发放', true);
+        }
+      })
+      .catch(function(e){ say('网络错误：'+e.message); });
+  }
+
+  function initCaptcha(){
+    if (typeof window.initAliyunCaptcha !== 'function'){
+      say('验证码组件加载失败，请检查网络后刷新页面');
+      return;
+    }
+    window.initAliyunCaptcha({
+      SceneId: '1pkmy0x3',
+      prefix: 'hk1r5l',
+      mode: 'popup',
+      element: '#cap',
+      button: '#btn',
+      slideStyle: { width: 320, height: 40 },
+      language: 'cn',
+      captchaVerifyCallback: function(captchaVerifyParam){
+        return fetch('/claim/submit?t='+encodeURIComponent(T), {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ claim_token: claimToken, captcha_param: captchaVerifyParam })
+        }).then(function(r){return r.json()}).then(function(j){
+          if(j.ok){
+            $('btn').disabled = true;
+            $('pts').textContent = (j.granted||0) + ' 分已领取';
+            $('label').textContent = '当前可用 ' + (j.available||'—') + ' 分';
+            say('领取成功！回到小浣熊面板点「刷新状态」即可看到余额变化。', true);
+            return { captchaResult: true, bizResult: true };
+          }
+          say(j.error || '领取失败，请重试');
+          return { captchaResult: true, bizResult: false };
+        }).catch(function(e){
+          say('提交失败：'+e.message);
+          return { captchaResult: true, bizResult: false };
+        });
+      },
+      getInstance: function(){}
+    });
+    $('btn').textContent = '点击开始验证';
+  }
+
+  prepare();
+})();
+</script></body></html>`
+}
+
 async function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = []
@@ -237,6 +340,30 @@ export function createRaccoonShim(options) {
   const sharedSecret = randomBytes(32).toString('base64url')
   const tokenBuf = Buffer.from(sharedSecret)
 
+  // ── daily-claim helper page ────────────────────────────────────────────
+  // The claim endpoint needs an Aliyun captcha param that only a real browser
+  // can produce. This page runs the official SDK so a human can solve it; the
+  // one-time token in its URL is minted from the panel and expires quickly.
+  const CLAIM_TTL_MS = 10 * 60_000
+  const claimTokens = new Map() // token -> expiry epoch ms
+
+  const mintClaimToken = () => {
+    const token = randomBytes(24).toString('base64url')
+    const now = Date.now()
+    for (const [key, expiry] of claimTokens) if (expiry <= now) claimTokens.delete(key)
+    claimTokens.set(token, now + CLAIM_TTL_MS)
+    return token
+  }
+  const claimTokenOk = token => {
+    const expiry = claimTokens.get(token)
+    if (expiry === undefined) return false
+    if (expiry <= Date.now()) {
+      claimTokens.delete(token)
+      return false
+    }
+    return true
+  }
+
   const bearerOk = req => {
     const header = req.headers.authorization
     if (typeof header !== 'string') return false
@@ -394,6 +521,53 @@ export function createRaccoonShim(options) {
     }
   }
 
+  const handleClaimPrepare = async res => {
+    try {
+      const credential = await store.fresh()
+      if (credential === undefined) {
+        writeJson(res, 401, { ok: false, error: '尚未登录小浣熊' })
+        return
+      }
+      const prep = await client.prepareDailyClaim(credential)
+      writeJson(res, 200, { ok: true, points: prep.points ?? 0, claimToken: prep.claimToken ?? '' })
+    } catch (error) {
+      writeJson(res, 502, { ok: false, error: safeMessage(error) })
+    }
+  }
+
+  const handleClaimSubmit = async (req, res) => {
+    let body
+    try {
+      body = JSON.parse((await readBody(req)).toString('utf8') || '{}')
+    } catch {
+      writeJson(res, 400, { ok: false, error: '请求格式错误' })
+      return
+    }
+    const claimToken = typeof body?.claim_token === 'string' ? body.claim_token : ''
+    const captchaParam = typeof body?.captcha_param === 'string' ? body.captcha_param : ''
+    if (claimToken === '' || captchaParam === '') {
+      writeJson(res, 400, { ok: false, error: '缺少领取凭证或验证参数' })
+      return
+    }
+    try {
+      const credential = await store.fresh()
+      if (credential === undefined) {
+        writeJson(res, 401, { ok: false, error: '尚未登录小浣熊' })
+        return
+      }
+      const result = await client.claimDailyPoints(credential, claimToken, captchaParam)
+      const ok = result.status === 'claimed' && typeof result.grantedPoints === 'number'
+      writeJson(res, ok ? 200 : 200, {
+        ok,
+        granted: result.grantedPoints,
+        available: result.availablePoints,
+        error: ok ? undefined : '领取未确认，请稍后在面板刷新查看',
+      })
+    } catch (error) {
+      writeJson(res, 502, { ok: false, error: safeMessage(error) })
+    }
+  }
+
   const server = createServer(async (req, res) => {
     try {
       const host = req.headers.host
@@ -406,11 +580,43 @@ export function createRaccoonShim(options) {
         writeOpenAIError(res, 403, 'origin_not_allowed', 'cross-origin requests are not allowed')
         return
       }
+
+      const url = new URL(String(req.url ?? '/'), 'http://127.0.0.1')
+      const path = url.pathname.replace(/\/+$/u, '') || '/'
+
+      // The claim page and its two API calls are opened in a phone browser, so
+      // they authenticate with a one-time query token instead of the bearer.
+      if (path === '/claim' || path.startsWith('/claim/')) {
+        const claimToken = url.searchParams.get('t') ?? ''
+        if (!claimTokenOk(claimToken)) {
+          writeJson(res, 403, { ok: false, error: '链接已失效，请回到面板重新生成' })
+          return
+        }
+        if (req.method === 'GET' && path === '/claim') {
+          res.writeHead(200, {
+            'content-type': 'text/html; charset=utf-8',
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+          })
+          res.end(claimPageHtml(claimToken))
+          return
+        }
+        if (req.method === 'POST' && path === '/claim/prepare') {
+          await handleClaimPrepare(res)
+          return
+        }
+        if (req.method === 'POST' && path === '/claim/submit') {
+          await handleClaimSubmit(req, res)
+          return
+        }
+        writeJson(res, 404, { ok: false, error: 'no such claim route' })
+        return
+      }
+
       if (!bearerOk(req)) {
         writeOpenAIError(res, 401, 'unauthorized', 'missing or invalid shim bearer token')
         return
       }
-      const path = String(req.url ?? '/').split('?')[0].replace(/\/+$/u, '') || '/'
       if (req.method === 'GET' && path === '/healthz') {
         writeJson(res, 200, { ok: true, provider: 'raccoon' })
         return
@@ -459,6 +665,13 @@ export function createRaccoonShim(options) {
     ready,
     baseUrl,
     token: () => sharedSecret,
+    /** A fresh one-time link to the daily-claim page, or undefined when the
+     * server has no address yet. */
+    claimLink: () => {
+      if (!server.listening) return undefined
+      const token = mintClaimToken()
+      return `${baseUrl()}/claim?t=${token}`
+    },
     close: () => new Promise(resolve => {
       if (!server.listening) {
         resolve()

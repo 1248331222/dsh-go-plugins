@@ -1,6 +1,6 @@
 {
   "name": "dsh-go-plugin-raccoon",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "description": "dsh-go 原生面板：商汤小浣熊（xiaohuanxiong.com）扫码登录、积分、模型渠道",
   "type": "module",
   "main": "lib/index.js",

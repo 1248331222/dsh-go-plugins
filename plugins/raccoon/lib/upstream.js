@@ -807,7 +807,25 @@ export class RaccoonClient {
     })
     return {
       points: numOrUndefined(data.points),
+      claimToken: typeof data.claim_token === 'string' ? data.claim_token : undefined,
       businessDate: typeof data.business_date === 'string' ? data.business_date : undefined,
+    }
+  }
+
+  /**
+   * Finish a daily claim. `captchaParam` is the `captchaVerifyParam` string the
+   * Aliyun captcha SDK hands back after a human solves it — it cannot be
+   * fabricated, so the caller must obtain it from a real browser page.
+   */
+  async claimDailyPoints(credential, claimToken, captchaParam) {
+    const data = await this.biz('POST', `${POINTS_PREFIX}/v2/daily-claim`, {
+      credential,
+      body: { claim_token: claimToken, captcha_param: captchaParam },
+    })
+    return {
+      status: typeof data.status === 'string' ? data.status : undefined,
+      grantedPoints: numOrUndefined(data.granted_points),
+      availablePoints: numOrUndefined(data.available_points),
     }
   }
 

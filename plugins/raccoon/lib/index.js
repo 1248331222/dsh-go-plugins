@@ -564,7 +564,7 @@ export async function apply(ctx) {
   // and one model catalog with the web card and the shim.
   ctx.inject(['dshGo'], (dshCtx) => {
     try {
-      createNative({ ctx: dshCtx, client, store, catalog, credentialFromTokens, qrLoginUrl }).attach(dshCtx.dshGo)
+      createNative({ ctx: dshCtx, client, store, catalog, credentialFromTokens, qrLoginUrl, shim }).attach(dshCtx.dshGo)
     } catch (error) {
       ctx.logger?.warn?.('dsh-raccoon-connect: native UI setup failed', error)
     }

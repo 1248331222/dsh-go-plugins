@@ -100,6 +100,9 @@ function blank(state = 'loading') {
     rewardState: 'unknown',
     models: 0,
     modelRows: [],
+    claimQr: '',
+    claimUrl: '',
+    claimCaption: '',
     actions: [],
   }
 }
@@ -119,7 +122,7 @@ function poolSummary(balance, zh) {
 }
 
 /** Owns all native state; one instance per host. */
-export function createNative({ ctx, client, store, catalog, credentialFromTokens, qrLoginUrl }) {
+export function createNative({ ctx, client, store, catalog, credentialFromTokens, qrLoginUrl, shim }) {
   let api
   let panelEmit
   let pending
@@ -132,6 +135,9 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
   // Today's daily-claim probe, cached per calendar day so the panel refresh
   // does not hammer the prepare endpoint. `points: null` = probe failed.
   let dailyProbe = { date: '', points: null }
+  // A freshly minted daily-claim page link + its QR, shown only after the user
+  // asks for it from the panel.
+  let claimState = { qr: '', url: '', caption: '' }
 
   const today = () => new Date().toISOString().slice(0, 10)
 
@@ -207,10 +213,20 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
         next.tone = 'warn'
       }
 
+      // Carry the claim page QR through to the view when one was requested.
+      if (claimState.qr) {
+        next.claimQr = claimState.qr
+        next.claimUrl = claimState.url
+        next.claimCaption = claimState.caption
+      }
+
       next.actions = [
         { label: zh() ? '刷新状态' : 'Refresh', action: 'refresh', icon: 'refresh', style: 'primary' },
         ...(next.rewardState === 'available'
           ? [{ label: zh() ? '领登录奖励' : 'Claim reward', action: 'reward', icon: 'coin' }]
+          : []),
+        ...(unclaimed
+          ? [{ label: zh() ? '扫码领取' : 'Scan to claim', action: 'claim-manual', icon: 'qr' }]
           : []),
         { label: zh() ? '去 App 领取' : 'Claim in app', action: 'open-app', icon: 'external' },
         { label: zh() ? '积分明细' : 'Point history', action: 'bills', icon: 'history' },
@@ -220,7 +236,7 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
       next.hint = next.rewardState === 'available'
         ? (zh() ? '点「领登录奖励」即可在面板内直接领取。' : 'Tap “Claim reward” to claim it right here.')
         : unclaimed
-          ? (zh() ? '插件不支持每日积分领取，请在办公小浣熊 App 的积分页自行领取，领完回来点「刷新状态」。' : 'Claiming daily points is not supported here — use the official app, then tap Refresh.')
+          ? (zh() ? '点「扫码领取」生成领取页二维码，用手机扫开完成安全验证即可领取；也可直接去官方 App。' : 'Tap “Scan to claim” for a QR to the claim page; or use the official app.')
           : (zh() ? '在模型选择器里选「小浣熊」下的模型即可开始对话。' : 'Pick a 小浣熊 model in the picker.')
     } else if (session.state === 'expired') {
       next.headline = zh() ? '登录已过期' : 'Session expired'
@@ -354,6 +370,13 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
         { type: 'table', columns: [{ label: isZh ? '时间' : 'Time' }, { label: isZh ? '说明' : 'Detail' }, { label: isZh ? '积分' : 'Pts', align: 'right' }], rows: billState.rows },
       )
     }
+    if (claimState.qr) {
+      children.push(
+        { type: 'text', text: isZh ? '扫码打开领取页（需完成安全验证）' : 'Scan to open the claim page (captcha required)', tone: 'muted' },
+        { type: 'image', src: { $: 'data.claimQr' }, alt: isZh ? '领取页二维码' : 'Claim page QR', aspect: 1, caption: { $: 'data.claimCaption' } },
+        { type: 'keyValue', items: [[isZh ? '链接' : 'Link', { $: 'data.claimUrl' }]] },
+      )
+    }
     children.push({ type: 'actions', items: { $: 'data.actions' } })
     return {
       v: 2,
@@ -394,7 +417,8 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
           // Force a fresh daily-claim probe so a claim made in the official
           // app is reflected immediately.
           dailyProbe = { date: '', points: null }
-          return { patch: await accountPatch(), toast: zh() ? '已刷新' : 'Refreshed' }
+          claimState = { qr: '', url: '', caption: '' }
+          return { refresh: true, toast: zh() ? '已刷新' : 'Refreshed' }
         },
         reward: async () => {
           const session = await readSession()
@@ -441,12 +465,28 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
           link: 'https://xiaohuanxiong.com/work/home',
           toast: zh() ? '请在浏览器登录后在积分页领取每日积分' : 'Sign in on the site, then claim in its points page',
         }),
+        'claim-manual': async () => {
+          const url = shim?.claimLink?.()
+          if (!url) {
+            return { toast: zh() ? '领取页暂不可用，请改用官方 App' : 'Claim page unavailable — use the app' }
+          }
+          claimState = {
+            url,
+            qr: qrPng(url),
+            caption: zh() ? '10 分钟内有效' : 'valid 10 min',
+          }
+          return {
+            refresh: true,
+            toast: zh() ? '已生成领取二维码，扫码打开' : 'Claim QR ready — scan it',
+          }
+        },
         logout: async () => {
           stopPoll()
           await store.clear()
           catalog.setVisible(false)
           billState = { title: '', rows: [] }
           dailyProbe = { date: '', points: null }
+          claimState = { qr: '', url: '', caption: '' }
           return { patch: await accountPatch(), toast: zh() ? '已退出登录' : 'Signed out' }
         },
       },
