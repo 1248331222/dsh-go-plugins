@@ -99,25 +99,29 @@ function blank(state = 'loading') {
     rewardState: 'unknown',
     models: 0,
     modelRows: [],
-    billTitle: '',
-    billRows: [],
     actions: [],
   }
 }
 
-/** Points pools, in the order the site shows them. */
-const POOL_KEYS = ['reward_points', 'daily_points', 'monthly_points', 'topup_points']
-
+/** Points pools, read from the normalized balance (`client.balance()` returns
+ * `{ available, pools: [{ key, label, amount }] }` — the raw field names do not
+ * survive normalization). */
 function poolSummary(balance, zh) {
-  const parts = []
+  const pools = Array.isArray(balance?.pools) ? balance.pools : []
   const labels = zh
-    ? { reward_points: '奖励', daily_points: '每日', monthly_points: '会员', topup_points: '充值' }
-    : { reward_points: 'reward', daily_points: 'daily', monthly_points: 'member', topup_points: 'topup' }
-  for (const key of POOL_KEYS) {
-    const value = balance?.[key]
-    if (typeof value === 'number' && value > 0) parts.push(`${labels[key]} ${value}`)
-  }
-  return parts.length ? parts.join(' · ') : '—'
+    ? { reward: '奖励', daily: '每日', monthly: '会员', topup: '充值' }
+    : { reward: 'reward', daily: 'daily', monthly: 'member', topup: 'topup' }
+  const parts = pools
+    .filter(pool => typeof pool?.amount === 'number' && pool.amount > 0)
+    .map(pool => `${labels[pool.key] ?? pool.label ?? pool.key} ${pool.amount}`)
+  return parts.length ? parts.join(' · ') : (zh ? '暂无明细' : 'no breakdown')
+}
+
+/** Today's granted allowance from the normalized pools; 0 when absent. */
+function dailyAmount(balance) {
+  const pools = Array.isArray(balance?.pools) ? balance.pools : []
+  const daily = pools.find(pool => pool?.key === 'daily')
+  return typeof daily?.amount === 'number' ? daily.amount : 0
 }
 
 /** Owns all native state; one instance per host. */
@@ -127,6 +131,10 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
   let pending
   let pollTimer
   let locale = 'zh'
+  // Last fetched point history, shared between the bills action and the view
+  // (the view function cannot read data bindings, so it renders the table
+  // conditionally from this state instead of showing an empty placeholder).
+  let billState = { title: '', rows: [] }
 
   const zh = () => zhOf(locale)
   const push = (patch) => { try { panelEmit?.(patch) } catch { /* feed closed */ } }
@@ -157,8 +165,7 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
         const available = balance?.available ?? balance?.credits ?? balance?.balance
         next.credits = available === undefined ? '—' : String(available)
         next.creditDetail = poolSummary(balance, zh())
-        const daily = balance?.daily_points
-        next.daily = typeof daily === 'number' ? String(daily) : '—'
+        next.daily = String(dailyAmount(balance))
       } catch { /* keep '—' */ }
 
       // The one-time desktop login reward. `desktop_login` is the task the site
@@ -300,24 +307,36 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
 
   function view(scope, caps) {
     const isZh = zhOf(caps?.locale)
+    // The QR code only exists while a scan login is in flight. Rendering the
+    // image node with an empty bound src makes the App show a broken-image
+    // placeholder, so omit the node entirely when there is nothing to show.
+    const children = [
+      { type: 'callout', text: { $: 'data.headline' }, tone: { $: 'data.tone' } },
+    ]
+    if (pending?.qr) {
+      children.push({ type: 'image', src: { $: 'data.qr' }, alt: isZh ? '小浣熊登录二维码' : 'Raccoon login QR code', aspect: 1, caption: { $: 'data.qrCaption' } })
+    }
+    children.push(
+      { type: 'text', text: { $: 'data.hint' }, tone: 'muted' },
+      { type: 'metric', label: isZh ? '可用积分' : 'Credits', value: { $: 'data.credits' }, caption: { $: 'data.creditDetail' } },
+      { type: 'keyValue', items: [
+        [isZh ? '今日赠送' : 'Daily grant', { $: 'data.daily' }],
+        [isZh ? '已启用模型' : 'Models', { $: 'data.models' }],
+      ] },
+      { type: 'list', items: { $: 'data.modelRows' } },
+    )
+    if (billState.rows.length > 0) {
+      children.push(
+        { type: 'text', text: billState.title || (isZh ? '最近积分明细' : 'Recent point history'), tone: 'muted' },
+        { type: 'table', columns: [{ label: isZh ? '时间' : 'Time' }, { label: isZh ? '说明' : 'Detail' }, { label: isZh ? '积分' : 'Pts', align: 'right' }], rows: billState.rows },
+      )
+    }
+    children.push({ type: 'actions', items: { $: 'data.actions' } })
     return {
       v: 2,
       type: 'stack',
       title: isZh ? '小浣熊' : 'Raccoon',
-      children: [
-        { type: 'callout', text: { $: 'data.headline' }, tone: { $: 'data.tone' } },
-        { type: 'image', src: { $: 'data.qr' }, alt: isZh ? '小浣熊登录二维码' : 'Raccoon login QR code', aspect: 1, caption: { $: 'data.qrCaption' } },
-        { type: 'text', text: { $: 'data.hint' }, tone: 'muted' },
-        { type: 'metric', label: isZh ? '可用积分' : 'Credits', value: { $: 'data.credits' }, caption: { $: 'data.creditDetail' } },
-        { type: 'keyValue', items: [
-          [isZh ? '今日赠送' : 'Daily grant', { $: 'data.daily' }],
-          [isZh ? '已启用模型' : 'Models', { $: 'data.models' }],
-        ] },
-        { type: 'list', items: { $: 'data.modelRows' } },
-        { type: 'text', text: { $: 'data.billTitle' }, tone: 'muted' },
-        { type: 'table', columns: [{ label: isZh ? '时间' : 'Time' }, { label: isZh ? '说明' : 'Detail' }, { label: isZh ? '积分' : 'Pts', align: 'right' }], rows: { $: 'data.billRows' } },
-        { type: 'actions', items: { $: 'data.actions' } },
-      ],
+      children,
     }
   }
 
@@ -377,18 +396,17 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
           try {
             const data = await client.biz('GET', '/api/web/points/v1/bills', { credential: session.credential })
             const items = Array.isArray(data?.items) ? data.items.slice(0, 8) : []
-            const rows = items.map(item => [
-              String(item?.created_at ?? '').slice(5, 16).replace('T', ' '),
-              clip(item?.event_name ?? item?.subtitle ?? item?.biz_type ?? '—', 30),
-              item?.points === undefined ? '—' : String(item.points),
-            ])
-            return {
-              patch: {
-                billTitle: zh() ? '最近积分明细' : 'Recent point history',
-                billRows: rows,
-              },
-              toast: rows.length ? undefined : (zh() ? '暂无积分明细' : 'No history yet'),
+            billState = {
+              title: zh() ? '最近积分明细' : 'Recent point history',
+              rows: items.map(item => [
+                String(item?.created_at ?? '').slice(5, 16).replace('T', ' '),
+                clip(item?.event_name ?? item?.subtitle ?? item?.biz_type ?? '—', 30),
+                item?.points === undefined ? '—' : String(item.points),
+              ]),
             }
+            // The view renders the table conditionally from billState, so the
+            // panel needs a view rebuild (`refresh`), not a data patch.
+            return { refresh: true, toast: billState.rows.length ? undefined : (zh() ? '暂无积分明细' : 'No history yet') }
           } catch (error) {
             return { toast: clip(zh() ? `读取明细失败：${safeMessage(error)}` : 'History unavailable') }
           }
@@ -397,6 +415,7 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
           stopPoll()
           await store.clear()
           catalog.setVisible(false)
+          billState = { title: '', rows: [] }
           return { patch: await accountPatch(), toast: zh() ? '已退出登录' : 'Signed out' }
         },
       },
