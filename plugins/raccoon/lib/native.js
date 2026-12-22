@@ -203,7 +203,7 @@ export function createNative({ ctx, client, store, catalog, credentialFromTokens
         next.tone = 'warn'
       }
       if (next.rewardState === 'available') {
-        next.headline = zh() ? `有 ${3000} 积分登录奖励待领取` : 'One-time login reward waiting'
+        next.headline = zh() ? '有登录奖励待领取' : 'A login reward is waiting'
         next.tone = 'warn'
       }
 
