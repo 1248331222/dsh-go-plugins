@@ -1,0 +1,74 @@
+{
+  "name": "dsh-go-plugin-dflash",
+  "version": "0.1.0",
+  "description": "dsh-go 原生插件：文件管理器选刷机包并触发 AI 通过九头蛇(Enhanced)桥刷机，主面板显示实时进度",
+  "type": "module",
+  "main": "lib/index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "mcp",
+    "cordis.patch.yml",
+    "README.md",
+    "package.json"
+  ],
+  "author": "1248331222",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/1248331222/dsh-go-plugins.git",
+    "directory": "plugins/dflash"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-go",
+    "dsh-plugin",
+    "fastboot",
+    "flash",
+    "dioxamine",
+    "hydra"
+  ],
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0 || >=0.3.0-alpha.1 <0.4.0-0",
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": { "zh": "九头蛇刷机", "en": "Diox flash" },
+    "icon": "download",
+    "contributes": {
+      "composer.actions": [
+        { "id": "dflash-open", "label": { "zh": "刷机", "en": "Flash" }, "icon": "download" }
+      ],
+      "composer.strip": [
+        { "id": "diox-status", "icon": "download", "panel": "dflash" }
+      ],
+      "panels": [
+        {
+          "id": "dflash",
+          "title": { "zh": "九头蛇刷机", "en": "Diox flash" },
+          "icon": "download",
+          "placement": ["chat.panel", "session.tab", "features"]
+        },
+        {
+          "id": "dfiles",
+          "title": { "zh": "选择刷机包", "en": "Pick package" },
+          "icon": "folder",
+          "presentation": "sheet",
+          "placement": ["plugin"]
+        }
+      ]
+    }
+  }
+}

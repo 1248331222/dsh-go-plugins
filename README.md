@@ -7,11 +7,15 @@
 | 插件 | 版本 | 说明 |
 | --- | --- | --- |
 | [小浣熊](plugins/raccoon) | 0.1.0 | 扫码登录商汤小浣熊，看积分、领奖励、用它的模型 |
+| [dflash](plugins/dflash) | 0.1.0 | 选刷机包并让 AI 通过九头蛇（Dioxamine 增强版）桥刷机，主面板实时进度 |
 
 ## 一行命令安装
 
 ```sh
+# 小浣熊
 dsh plugin --profile web add https://github.com/1248331222/dsh-go-plugins/releases/download/v0.1.0/dsh-go-plugin-raccoon-0.1.0.tgz
+# dflash（九头蛇刷机）
+dsh plugin --profile web add https://github.com/1248331222/dsh-go-plugins/releases/download/dflash-v0.1.0/dsh-go-plugin-dflash-0.1.0.tgz
 ```
 
 `dsh plugin add` 直接接受 Release 的 tgz URL，无需先下载、无需 `/tmp` 中转。安装后重启引擎（`设置 › 本机引擎`）。
@@ -20,7 +24,7 @@ dsh plugin --profile web add https://github.com/1248331222/dsh-go-plugins/releas
 
 ### 手机 App 本地导入
 
-下载安装包：[**dsh-go-plugin-raccoon-0.1.0.tgz**](https://github.com/1248331222/dsh-go-plugins/releases/download/v0.1.0/dsh-go-plugin-raccoon-0.1.0.tgz)
+下载安装包：[**dsh-go-plugin-raccoon-0.1.0.tgz**](https://github.com/1248331222/dsh-go-plugins/releases/download/v0.1.0/dsh-go-plugin-raccoon-0.1.0.tgz) · [**dsh-go-plugin-dflash-0.1.0.tgz**](https://github.com/1248331222/dsh-go-plugins/releases/download/dflash-v0.1.0/dsh-go-plugin-dflash-0.1.0.tgz)
 
 1. 先卸载已装的同名插件（`设置 › 插件 › 已安装`）
 2. `设置 › 插件 › 已安装` → 顶部「**从本地导入**」→ 选刚下载的 `.tgz`
